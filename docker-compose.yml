@@ -1,0 +1,4 @@
+# SQUELETTE D'ARCHITECTURE : aucune logique ici. À implémenter par le membre responsable.
+# 
+#
+# ROLE : Lancement AUTONOME de M1 avec sa base PostgreSQL privée (service db + service m1) pour développer sans les autres membres.

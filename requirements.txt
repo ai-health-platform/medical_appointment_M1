@@ -1,0 +1,3 @@
+# Django, djangorestframework, psycopg2-binary, openpyxl, gunicorn, tzdata (versions bornées).
+# Dépendances attendues (versions bornées à fixer à l'implémentation) :
+# Django 5.2 + Django REST Framework, PostgreSQL 16 (base privée), openpyxl pour l'import Excel, gunicorn

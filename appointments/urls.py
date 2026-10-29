@@ -1,4 +1,9 @@
-"""ROLE : Routes /v1/appointments/requests et /v1/appointments/availability.
+from django.urls import path
 
-SQUELETTE D'ARCHITECTURE : aucune logique ici. À implémenter par le membre responsable.
-"""
+from .views import AppointmentRequestView, AvailabilityView
+
+
+urlpatterns = [
+    path("requests", AppointmentRequestView.as_view(), name="appointment-requests"),
+    path("availability", AvailabilityView.as_view(), name="appointment-availability"),
+]

@@ -1,4 +1,35 @@
-"""ROLE : Utilitaire de réponse /health.
+from django.db import connection
+from rest_framework.permissions import AllowAny
+from rest_framework.response import Response
+from rest_framework.views import APIView
 
-SQUELETTE D'ARCHITECTURE : aucune logique ici. À implémenter par le membre responsable.
-"""
+
+class HealthView(APIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        request_id = getattr(request, "request_id", "")
+        try:
+            connection.ensure_connection()
+        except Exception:
+            return Response(
+                {
+                    "status": "error",
+                    "request_id": request_id,
+                    "error": {
+                        "code": "DATABASE_UNAVAILABLE",
+                        "message": "La base de données est indisponible.",
+                        "retryable": True,
+                        "details": {"components": {"database": "unavailable"}},
+                    },
+                },
+                status=503,
+            )
+        return Response(
+            {
+                "status": "success",
+                "request_id": request_id,
+                "data": {"status": "ok", "components": {"database": "ok"}},
+            }
+        )

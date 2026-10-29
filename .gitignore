@@ -1,4 +1,7 @@
-# SQUELETTE D'ARCHITECTURE : aucune logique ici. À implémenter par le membre responsable.
-# 
-#
-# ROLE : Ignore .env, environnements virtuels, caches Python, bases locales.
+.env
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+db.sqlite3
+data/*.xlsx

@@ -1,4 +1,21 @@
-"""ROLE : Point d'entrée Django (commandes : runserver, migrate, test, commandes de gestion du dépôt).
+#!/usr/bin/env python
+"""Django command-line entry point."""
 
-SQUELETTE D'ARCHITECTURE : aucune logique ici. À implémenter par le membre responsable.
-"""
+import os
+import sys
+
+
+def main():
+    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+    try:
+        from django.core.management import execute_from_command_line
+    except ImportError as exc:
+        raise ImportError(
+            "Django est absent. Installez les dépendances du projet avec "
+            "`pip install -r requirements.txt`."
+        ) from exc
+    execute_from_command_line(sys.argv)
+
+
+if __name__ == "__main__":
+    main()

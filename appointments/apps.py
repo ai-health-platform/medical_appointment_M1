@@ -1,4 +1,6 @@
-"""ROLE : Déclaration de l'application.
+from django.apps import AppConfig
 
-SQUELETTE D'ARCHITECTURE : aucune logique ici. À implémenter par le membre responsable.
-"""
+
+class AppointmentsConfig(AppConfig):
+    default_auto_field = "django.db.models.BigAutoField"
+    name = "appointments"

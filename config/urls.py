@@ -1,4 +1,11 @@
-"""ROLE : Routes racine : /health sans jeton, puis le préfixe versionné du service.
+"""Routes de santé et d'API du service M1."""
 
-SQUELETTE D'ARCHITECTURE : aucune logique ici. À implémenter par le membre responsable.
-"""
+from django.urls import include, path
+
+from core.views import HealthView
+
+
+urlpatterns = [
+    path("health", HealthView.as_view(), name="health"),
+    path("v1/appointments/", include("appointments.urls")),
+]

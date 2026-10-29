@@ -1,4 +1,28 @@
-"""ROLE : `manage.py import_schedule fichier.xlsx` : importe l'Excel et affiche le décalage du fuseau.
+"""Import the doctor schedule workbook into the ordinal appointment schema."""
 
-SQUELETTE D'ARCHITECTURE : aucune logique ici. À implémenter par le membre responsable.
-"""
+from django.core.management.base import BaseCommand, CommandError
+
+from appointments.importer import ImportScheduleError, import_schedule
+
+
+class Command(BaseCommand):
+    help = "Valide puis importe un classeur Excel de planning médical."
+
+    def add_arguments(self, parser):
+        parser.add_argument("file", help="Chemin du fichier .xlsx")
+
+    def handle(self, *args, **options):
+        try:
+            summary = import_schedule(options["file"])
+        except ImportScheduleError as exc:
+            raise CommandError(str(exc)) from exc
+
+        self.stdout.write(
+            self.style.SUCCESS(
+                "Import terminé : "
+                f"{summary.rows_read} lignes, "
+                f"{summary.doctor_days} journées médecin, "
+                f"{summary.appointments_created} rendez-vous, "
+                f"{summary.available_slots} créneaux libres source."
+            )
+        )

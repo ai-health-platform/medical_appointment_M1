@@ -1,4 +1,200 @@
-# SQUELETTE D'ARCHITECTURE : aucune logique ici. À implémenter par le membre responsable.
-# 
-#
-# ROLE : Contrat OpenAPI 3.0 de M1, source de vérité avec le contrat d'API validé ; mis à jour à chaque évolution du contrat.
+openapi: 3.0.3
+info:
+  title: Medical Appointment Service (M1)
+  version: 1.0.0
+  description: >-
+    Service interne de prise de rendez-vous. Chaque rendez-vous conserve un ordre
+    de passage ; ses heures de début et de fin sont calculées depuis la journée du médecin.
+servers:
+  - url: http://localhost:8001
+paths:
+  /health:
+    get:
+      summary: Vérifier le service et PostgreSQL
+      security: []
+      responses:
+        '200':
+          description: Base accessible
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '503':
+          description: Base inaccessible
+  /v1/appointments/requests:
+    post:
+      summary: Créer ou rejouer une demande de rendez-vous
+      security:
+        - InternalToken: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AppointmentRequest'
+      responses:
+        '200':
+          description: Résultat métier (confirmé, informations manquantes ou créneau indisponible)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppointmentResponse'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /v1/appointments/availability:
+    get:
+      summary: Lister les ordres libres et leurs heures estimées
+      security:
+        - InternalToken: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - name: date_from
+          in: query
+          required: true
+          schema: { type: string, format: date }
+        - name: date_to
+          in: query
+          required: true
+          schema: { type: string, format: date }
+        - name: specialty
+          in: query
+          schema: { type: string }
+        - name: doctor
+          in: query
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: Ordres libres triés par heure estimée puis médecin
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AvailabilityResponse'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+components:
+  securitySchemes:
+    InternalToken:
+      type: apiKey
+      in: header
+      name: X-Internal-Token
+  parameters:
+    RequestId:
+      name: X-Request-ID
+      in: header
+      required: false
+      schema: { type: string, maxLength: 100 }
+  responses:
+    InvalidRequest:
+      description: Entrée invalide
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Unauthorized:
+      description: Jeton interne absent ou invalide
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+  schemas:
+    AppointmentRequest:
+      type: object
+      required: [request_id, message]
+      properties:
+        request_id: { type: string, maxLength: 100 }
+        message: { type: string, minLength: 1, maxLength: 2000 }
+        parameters:
+          type: object
+          properties:
+            specialty: { type: string }
+            doctor: { type: string }
+            preferred_date: { type: string, format: date }
+            preferred_time: { type: string, pattern: '^([01][0-9]|2[0-3]):(00|30)$', description: Optional preference matched against the estimated time of an order. }
+            preferred_period: { type: string, enum: [morning, afternoon, evening], description: Optional; without it, the first free order is assigned. }
+            contact: { type: string, maxLength: 254 }
+            patient_name: { type: string, maxLength: 150 }
+            reason: { type: string, maxLength: 500 }
+    Slot:
+      type: object
+      required: [start, end, doctor, specialty, order_number]
+      properties:
+        start: { type: string, format: date-time }
+        end: { type: string, format: date-time }
+        doctor: { type: string }
+        specialty: { type: string }
+        order_number: { type: integer, minimum: 1 }
+    Appointment:
+      allOf:
+        - $ref: '#/components/schemas/Slot'
+        - type: object
+          required: [id, patient_name, status]
+          properties:
+            id: { type: string, example: apt-0001 }
+            patient_name: { type: string }
+            status: { type: string, enum: [confirmed, cancelled, completed] }
+    AppointmentResponse:
+      type: object
+      required: [status, request_id, data]
+      properties:
+        status: { type: string, enum: [success] }
+        request_id: { type: string }
+        data:
+          type: object
+          properties:
+            outcome: { type: string, enum: [confirmed, needs_information, slot_unavailable] }
+            appointment: { $ref: '#/components/schemas/Appointment' }
+            missing_fields:
+              type: array
+              items: { type: string }
+            suggested_slots:
+              type: array
+              items: { $ref: '#/components/schemas/Slot' }
+    AvailabilityResponse:
+      type: object
+      required: [status, request_id, data]
+      properties:
+        status: { type: string, enum: [success] }
+        request_id: { type: string }
+        data:
+          type: object
+          required: [slots]
+          properties:
+            slots:
+              type: array
+              items: { $ref: '#/components/schemas/Slot' }
+    ErrorResponse:
+      type: object
+      required: [status, request_id, error]
+      properties:
+        status: { type: string, enum: [error] }
+        request_id: { type: string }
+        error:
+          type: object
+          required: [code, message, retryable, details]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            retryable: { type: boolean }
+            details: { type: object }
+    HealthResponse:
+      type: object
+      properties:
+        status: { type: string, enum: [success] }
+        request_id: { type: string }
+        data:
+          type: object
+          properties:
+            status: { type: string, enum: [ok] }
+            components:
+              type: object
+              properties:
+                database: { type: string, enum: [ok] }

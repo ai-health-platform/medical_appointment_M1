@@ -1,4 +1,54 @@
-"""ROLE : Validation des entrées (message non vide ≤ 2000, formats de date/heure, période ∈ morning|afternoon|evening, plage de disponibilités ≤ 31 jours).
+from datetime import time
 
-SQUELETTE D'ARCHITECTURE : aucune logique ici. À implémenter par le membre responsable.
-"""
+from rest_framework import serializers
+
+
+class AppointmentParametersSerializer(serializers.Serializer):
+    specialty = serializers.CharField(max_length=100, required=False, allow_blank=True, allow_null=True)
+    doctor = serializers.CharField(max_length=150, required=False, allow_blank=True, allow_null=True)
+    preferred_date = serializers.DateField(
+        required=False,
+        input_formats=("%Y-%m-%d", "%d/%m/%Y", "%d/%m/%y"),
+        allow_null=True,
+    )
+    preferred_time = serializers.TimeField(
+        required=False,
+        input_formats=("%H:%M", "%H:%M:%S"),
+        allow_null=True,
+    )
+    preferred_period = serializers.ChoiceField(
+        choices=("morning", "afternoon", "evening"),
+        required=False,
+        allow_null=True,
+    )
+    contact = serializers.CharField(max_length=254, required=False, allow_blank=True, allow_null=True)
+    patient_name = serializers.CharField(max_length=150, required=False, allow_blank=True, allow_null=True)
+    reason = serializers.CharField(max_length=500, required=False, allow_blank=True, allow_null=True)
+
+    def validate_preferred_time(self, value: time | None):
+        if value and (value.minute not in (0, 30) or value.second or value.microsecond):
+            raise serializers.ValidationError("L'heure doit correspondre à un créneau de 30 minutes.")
+        return value
+
+
+class AppointmentRequestSerializer(serializers.Serializer):
+    request_id = serializers.CharField(max_length=100, allow_blank=False, trim_whitespace=True)
+    message = serializers.CharField(max_length=2000, allow_blank=False, trim_whitespace=True)
+    parameters = AppointmentParametersSerializer(required=False, default=dict)
+
+
+class AvailabilityQuerySerializer(serializers.Serializer):
+    date_from = serializers.DateField(input_formats=("%Y-%m-%d", "%d/%m/%Y"))
+    date_to = serializers.DateField(input_formats=("%Y-%m-%d", "%d/%m/%Y"))
+    specialty = serializers.CharField(max_length=100, required=False, allow_blank=True)
+    doctor = serializers.CharField(max_length=150, required=False, allow_blank=True)
+    limit = serializers.IntegerField(required=False, default=20, min_value=1, max_value=100)
+
+    def validate(self, attrs):
+        start = attrs["date_from"]
+        end = attrs["date_to"]
+        if end < start:
+            raise serializers.ValidationError({"date_to": "Doit être égale ou postérieure à date_from."})
+        if (end - start).days > 30:
+            raise serializers.ValidationError({"date_to": "La période ne peut pas dépasser 31 jours."})
+        return attrs

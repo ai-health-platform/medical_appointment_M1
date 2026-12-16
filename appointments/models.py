@@ -44,6 +44,8 @@ class DoctorDay(models.Model):
     day_date = models.DateField()
     start_time = models.TimeField()
     slot_duration_minutes = models.PositiveSmallIntegerField(default=30)
+    delay_minutes = models.PositiveSmallIntegerField(default=0)
+    closed = models.BooleanField(default=False)
     capacity = models.PositiveSmallIntegerField()
 
     class Meta:
@@ -79,6 +81,10 @@ class Appointment(models.Model):
         related_name="appointments",
     )
     order_number = models.PositiveSmallIntegerField()
+    priority = models.BooleanField(default=False)
+    started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    frozen_delay = models.PositiveSmallIntegerField(null=True, blank=True)
     patient_name = models.CharField(max_length=150)
     contact = models.CharField(max_length=254, blank=True)
     reason = models.CharField(max_length=500, blank=True)
@@ -101,8 +107,14 @@ class Appointment(models.Model):
         ordering = ("doctor_day__day_date", "doctor_day__doctor__name", "order_number")
         constraints = [
             models.UniqueConstraint(
+                fields=("doctor_day",),
+                condition=Q(started_at__isnull=False, status="confirmed"),
+                name="one_current_consultation",
+            ),
+            models.UniqueConstraint(
                 fields=("doctor_day", "order_number"),
-                name="uniq_appointment_order_per_doctor_day",
+                condition=~Q(status="cancelled"),
+                name="uniq_active_order_per_doctor_day",
             ),
             models.CheckConstraint(
                 condition=Q(order_number__gt=0),
@@ -126,3 +138,12 @@ class Appointment(models.Model):
             raise ValidationError(
                 {"order_number": "L'ordre de passage dépasse la capacité de la journée."}
             )
+
+
+class ScheduleEvent(models.Model):
+    doctor_day = models.ForeignKey(DoctorDay, on_delete=models.PROTECT, related_name="events")
+    request_id = models.CharField(max_length=100, unique=True)
+    action = models.CharField(max_length=20)
+    minutes = models.PositiveSmallIntegerField(default=0)
+    result = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True)

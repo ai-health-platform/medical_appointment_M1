@@ -11,7 +11,7 @@ from datetime import date, datetime, time
 from pathlib import Path
 
 from django.db import IntegrityError, transaction
-from django.db.models import Q
+from django.utils import timezone
 from openpyxl import load_workbook
 
 from .models import Appointment, Doctor, DoctorDay, Specialty
@@ -48,7 +48,6 @@ class SourceRow:
     start_time: time
     end_time: time
     status: str
-    patient_name: str
     booked_via: str
 
 
@@ -106,7 +105,7 @@ def _booked_via(value) -> str:
     if not raw:
         return ""
     channel = raw.split(":", 1)[0].strip().lower()
-    if not channel or any(char.isdigit() for char in channel):
+    if channel not in {"whatsapp", "web", "phone", "email", "app", "sms", "reception"}:
         return "other"
     return channel[:40]
 
@@ -147,6 +146,7 @@ def _read_and_validate(path: str | Path) -> tuple[list[SourceRow], dict[tuple[st
             raise ImportScheduleError("Colonnes obligatoires absentes : " + ", ".join(missing))
         positions = {name: headers.index(name) for name in REQUIRED_COLUMNS}
 
+        zone = timezone.get_default_timezone()
         records: list[SourceRow] = []
         groups: dict[tuple[str, date], list[SourceRow]] = defaultdict(list)
         specialty_by_doctor: dict[str, str] = {}
@@ -176,6 +176,12 @@ def _read_and_validate(path: str | Path) -> tuple[list[SourceRow], dict[tuple[st
                 )
 
             start_time, end_time = _parse_slot(cell("Time Slot"), line_number)
+            for boundary in (start_time, end_time):
+                local = datetime.combine(day_date, boundary, tzinfo=zone)
+                if local.utcoffset() != local.replace(fold=1).utcoffset():
+                    raise ImportScheduleError(
+                        f"Ligne {line_number} : heure ambiguë ou inexistante dans {zone}."
+                    )
             key = (doctor_key, day_date, start_time)
             if key in slot_keys:
                 raise ImportScheduleError(
@@ -186,7 +192,7 @@ def _read_and_validate(path: str | Path) -> tuple[list[SourceRow], dict[tuple[st
             status = _text(cell("Status"), "Status", line_number).casefold()
             if status not in {"booked", "available"}:
                 raise ImportScheduleError(f"Ligne {line_number} : Status invalide.")
-            patient_name = _text(
+            _text(
                 cell("Patient Name"), "Patient Name", line_number, required=status == "booked"
             )
             booked_via = _booked_via(cell("Booked By"))
@@ -202,7 +208,6 @@ def _read_and_validate(path: str | Path) -> tuple[list[SourceRow], dict[tuple[st
                 start_time=start_time,
                 end_time=end_time,
                 status=status,
-                patient_name=patient_name,
                 booked_via=booked_via,
             )
             records.append(row)
@@ -242,27 +247,29 @@ def import_schedule(path: str | Path) -> ImportSummary:
             doctors: dict[str, Doctor] = {}
             specialties: dict[str, Specialty] = {}
 
-            for rows in ordered_groups.values():
+            for key in sorted(ordered_groups):
+                rows = ordered_groups[key]
                 first = rows[0]
                 specialty_key = first.specialty_name.casefold()
                 if specialty_key not in specialties:
-                    specialty, _ = Specialty.objects.get_or_create(name=first.specialty_name)
+                    specialty, _ = Specialty.objects.get_or_create(
+                        name__iexact=first.specialty_name, defaults={"name": first.specialty_name}
+                    )
                     specialties[specialty_key] = specialty
                 doctor_key = first.doctor_name.casefold()
                 if doctor_key not in doctors:
                     doctor, _ = Doctor.objects.get_or_create(
-                        name=first.doctor_name,
-                        defaults={"specialty": specialties[specialty_key]},
+                        name__iexact=first.doctor_name,
+                        defaults={"name": first.doctor_name, "specialty": specialties[specialty_key]},
                     )
                     if doctor.specialty_id != specialties[specialty_key].id:
-                        doctor.specialty = specialties[specialty_key]
-                        doctor.save(update_fields=("specialty",))
+                        raise ImportScheduleError(f"Ligne {first.line_number} : changement de spécialité interdit.")
                     doctors[doctor_key] = doctor
 
                 day_date = first.day_key[1]
                 start_time = min(row.start_time for row in rows)
-                capacity = len({row.start_time for row in rows})
-                doctor_day, _ = DoctorDay.objects.get_or_create(
+                capacity = len(rows)
+                doctor_day, _ = DoctorDay.objects.select_for_update().get_or_create(
                     doctor=doctors[doctor_key],
                     day_date=day_date,
                     defaults={
@@ -271,59 +278,48 @@ def import_schedule(path: str | Path) -> ImportSummary:
                         "capacity": capacity,
                     },
                 )
-                if (
-                    doctor_day.start_time != start_time
-                    or doctor_day.slot_duration_minutes != 30
-                    or doctor_day.capacity != capacity
-                ):
-                    doctor_day.start_time = start_time
-                    doctor_day.slot_duration_minutes = 30
-                    doctor_day.capacity = capacity
-                    doctor_day.save(
-                        update_fields=("start_time", "slot_duration_minutes", "capacity")
-                    )
-                incoming_days[first.day_key] = doctor_day
-
-            # Ne pas écraser les réservations créées par l'API (request_id non
-            # NULL) ni d'autres rendez-vous manuels sans source_key.
-            for key, doctor_day in incoming_days.items():
-                incoming_count = booked_counts[key]
-                conflict = Appointment.objects.filter(
-                    doctor_day=doctor_day,
-                    order_number__lte=incoming_count,
-                ).filter(Q(request_id__isnull=False) | Q(source_key__isnull=True))
-                if conflict.exists():
+                if doctor_day.events.exists():
                     raise ImportScheduleError(
-                        "L'import entrerait en conflit avec un rendez-vous existant. "
-                        "Aucune donnée n'a été modifiée."
+                        f"Ligne {first.line_number} : journée modifiée par le personnel, import refusé."
                     )
-
-            Appointment.objects.filter(source_key__startswith=SOURCE_KEY_PREFIX).delete()
+                incoming_days[key] = doctor_day
 
             appointment_rows = []
-            available_count = 0
             for key, rows in ordered_groups.items():
-                order_number = 0
-                doctor_day = incoming_days[key]
-                for row in rows:
-                    if row.status == "available":
-                        available_count += 1
-                        continue
-                    order_number += 1
-                    if order_number > doctor_day.capacity:
-                        raise ImportScheduleError(
-                            f"Ligne {row.line_number} : réservations supérieures à la capacité."
-                        )
-                    appointment_rows.append(
-                        Appointment(
-                            doctor_day=doctor_day,
-                            order_number=order_number,
-                            patient_name=row.patient_name,
-                            booked_via=row.booked_via,
-                            status=Appointment.Status.CONFIRMED,
-                            source_key=_source_key(row),
-                        )
+                day = incoming_days[key]
+                booked = [row for row in rows if row.status == "booked"]
+                capacity = len(rows)
+                existing = Appointment.objects.select_for_update().filter(doctor_day=day)
+                imported = existing.filter(source_key__startswith=SOURCE_KEY_PREFIX, request_id=None)
+                manual = existing.exclude(pk__in=imported.values("pk"))
+                if (manual.filter(order_number__lte=len(booked)).exists()
+                        or manual.filter(order_number__gt=capacity).exists()):
+                    raise ImportScheduleError(
+                        f"Ligne {rows[0].line_number} : conflit avec un rendez-vous existant."
                     )
+                expected = [
+                    (_source_key(row), rank, row.booked_via, f"Patient fictif {rank}")
+                    for rank, row in enumerate(booked, 1)
+                ]
+                current = list(imported.order_by("order_number").values_list(
+                    "source_key", "order_number", "booked_via", "patient_name"
+                ))
+                if current != expected:
+                    if imported.exclude(status=Appointment.Status.CONFIRMED).exists():
+                        raise ImportScheduleError("Une journée déjà traitée ne peut pas être remplacée.")
+                    imported.delete()
+                    appointment_rows.extend(
+                        Appointment(doctor_day=day, order_number=rank, source_key=source,
+                                    booked_via=channel, patient_name=alias)
+                        for source, rank, channel, alias in expected
+                    )
+                if (day.capacity, day.start_time, day.slot_duration_minutes) != (
+                    capacity, rows[0].start_time, 30
+                ):
+                    day.capacity = capacity
+                    day.start_time = rows[0].start_time
+                    day.slot_duration_minutes = 30
+                    day.save(update_fields=("capacity", "start_time", "slot_duration_minutes"))
 
             Appointment.objects.bulk_create(appointment_rows, batch_size=500)
     except IntegrityError as exc:

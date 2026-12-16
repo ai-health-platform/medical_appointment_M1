@@ -1,4 +1,10 @@
-"""ROLE : `manage.py check_timezone` : affiche le fuseau et son décalage actuel (à vérifier : +01:00 attendu au Maroc hors Ramadan).
+from django.core.management.base import BaseCommand
+from django.utils import timezone
 
-SQUELETTE D'ARCHITECTURE : aucune logique ici. À implémenter par le membre responsable.
-"""
+
+class Command(BaseCommand):
+    help = "Affiche le fuseau du planning avec le décalage UTC actuel."
+
+    def handle(self, *args, **options):
+        zone = timezone.get_default_timezone()
+        self.stdout.write(f"{zone} {timezone.localtime(timezone=zone).isoformat()}")

@@ -1,4 +1,82 @@
-# SQUELETTE D'ARCHITECTURE : aucune logique ici. À implémenter par le membre responsable.
-# 
-#
-# ROLE : CI : checkout, Python 3.12, installation, `manage.py check`, `manage.py test`, puis job `docker build`.
+name: M1 - Intégration et image Docker
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: m1_ci
+          POSTGRES_PASSWORD: local_ci_only
+          POSTGRES_DB: m1_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U m1_ci -d m1_ci"
+          --health-interval 3s --health-timeout 3s --health-retries 30
+    env:
+      POSTGRES_USER: m1_ci
+      POSTGRES_PASSWORD: local_ci_only
+      POSTGRES_DB: m1_ci
+      POSTGRES_HOST: 127.0.0.1
+      DJANGO_SECRET_KEY: ephemeral-ci-instance-only
+      INTERNAL_TOKEN: temporary-ci-internal
+      STAFF_TOKEN: temporary-ci-staff
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: Installer les dépendances
+        run: |
+          python -m pip install -r requirements-test.txt
+          python -m pip check
+      - name: Vérifier Django et le contrat de M4
+        run: |
+          python manage.py check
+          python manage.py makemigrations --check --dry-run
+          python manage.py migrate --noinput
+          python -m openapi_spec_validator docs/openapi.yaml
+      - name: Tests Django et couverture
+        env:
+          LOG_LEVEL: ERROR
+        run: |
+          python -m coverage run manage.py test --noinput
+          python -m coverage report
+          python -m coverage html
+      - uses: actions/upload-artifact@v4
+        with:
+          name: couverture-m1
+          path: reports/coverage/
+          retention-days: 7
+      - name: Parcours M4, charge et indisponibilité isolée
+        run: python scripts/demo.py --qualify
+
+  image:
+    needs: validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Construire le service
+        run: docker build -t m1:${{ github.sha }} .
+      - name: Livrer une image compressée sur la branche principale
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: docker save m1:${{ github.sha }} | gzip > m1.tar.gz
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: m1-${{ github.sha }}
+          path: m1.tar.gz
+          retention-days: 7

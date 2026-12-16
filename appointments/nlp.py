@@ -38,6 +38,9 @@ def parse_date(text: str, today: date | None = None) -> date | None:
     if re.search(r"\b(demain|tomorrow)\b", normalized):
         return today + timedelta(days=1)
 
+    if re.search(r"\b(aujourd['’]hui|today)\b", normalized):
+        return today
+
     iso = re.search(r"\b(20\d{2})-(\d{1,2})-(\d{1,2})\b", normalized)
     if iso:
         try:
@@ -111,6 +114,7 @@ def parse_contact(text: str) -> str | None:
     email = re.search(r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}", text, re.IGNORECASE)
     if email:
         return email.group(0)
+    text = re.sub(r"\b(?:20\d{2}-\d{1,2}-\d{1,2}|\d{1,2}[./-]\d{1,2}[./-]\d{2,4})\b", " ", text)
     phone = re.search(r"(?<!\w)(\+?\d[\d\s().-]{7,}\d)(?!\w)", text)
     if phone:
         candidate = phone.group(1).strip()
@@ -132,13 +136,15 @@ def parse_patient_name(text: str) -> str | None:
         return None
     name = re.split(r"[,.;!?\n]", match.group(1), maxsplit=1)[0].strip()
     name = re.split(r"\b(?:demain|tomorrow|le|la|pour|à|a|at)\b", name, maxsplit=1, flags=re.IGNORECASE)[0].strip()
+    if re.match(r"^(?:un|une|des|aujourd|apres-demain|today|lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\b", _fold(name)):
+        return None
     return name or None
 
 
 def parse_specialty(text: str, known_specialties=()) -> str | None:
     normalized = _fold(text or "")
-    for specialty in known_specialties:
-        if _fold(specialty) in normalized:
+    for specialty in sorted(known_specialties, key=len, reverse=True):
+        if re.search(rf"(?<!\w){re.escape(_fold(specialty))}(?!\w)", normalized):
             return specialty
     aliases = {
         "generaliste": ("generaliste", "medecin general"),
@@ -161,7 +167,7 @@ def parse_specialty(text: str, known_specialties=()) -> str | None:
 
 def parse_doctor(text: str, known_doctors=()) -> str | None:
     normalized = _fold(text or "")
-    for doctor in known_doctors:
-        if _fold(doctor) in normalized:
+    for doctor in sorted(known_doctors, key=len, reverse=True):
+        if re.search(rf"(?<!\w){re.escape(_fold(doctor))}(?!\w)", normalized):
             return doctor
     return None

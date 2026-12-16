@@ -58,28 +58,50 @@ REST_FRAMEWORK = {
 }
 
 POSTGRES_HOST = os.getenv("POSTGRES_HOST", "").strip()
-if POSTGRES_HOST:
-    DATABASES = {
-        "default": {
-            "ENGINE": "django.db.backends.postgresql",
-            "NAME": os.getenv("POSTGRES_DB", "m1"),
-            "USER": os.getenv("POSTGRES_USER", "m1"),
-            "PASSWORD": os.getenv("POSTGRES_PASSWORD", ""),
-            "HOST": POSTGRES_HOST,
-            "PORT": os.getenv("POSTGRES_PORT", "5432"),
-            "CONN_MAX_AGE": 60,
-        }
+if not POSTGRES_HOST:
+    raise RuntimeError("POSTGRES_HOST est requis pour la base PostgreSQL de M1.")
+
+DATABASES = {
+    "default": {
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": os.getenv("POSTGRES_DB", "m1"),
+        "USER": os.getenv("POSTGRES_USER", "m1"),
+        "PASSWORD": os.getenv("POSTGRES_PASSWORD", ""),
+        "HOST": POSTGRES_HOST,
+        "PORT": os.getenv("POSTGRES_PORT", "5432"),
+        "CONN_MAX_AGE": 60,
+        "CONN_HEALTH_CHECKS": True,
+        "OPTIONS": {
+            "connect_timeout": int(os.getenv("DB_CONNECT_TIMEOUT", "3")),
+            "options": "-c statement_timeout=%d" % int(os.getenv("DB_STATEMENT_TIMEOUT_MS", "5000")),
+        },
     }
-else:
-    DATABASES = {
-        "default": {
-            "ENGINE": "django.db.backends.sqlite3",
-            "NAME": BASE_DIR / "db.sqlite3",
-        }
-    }
+}
 
 LANGUAGE_CODE = "fr-fr"
 TIME_ZONE = os.getenv("TIME_ZONE", "Africa/Casablanca")
 USE_I18N = True
 USE_TZ = True
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+STAFF_TOKEN = os.getenv("STAFF_TOKEN", "")
+
+if SECRET_KEY == "change-me" or INTERNAL_TOKEN == "change-me":
+    raise RuntimeError("Remplacer les secrets d'exemple dans .env.")
+if STAFF_TOKEN and STAFF_TOKEN in (INTERNAL_TOKEN, "change-me"):
+    raise RuntimeError("Le jeton du personnel doit être distinct et privé.")
+
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "handlers": {
+        "stdout": {"class": "logging.StreamHandler", "stream": "ext://sys.stdout"},
+        "discard": {"class": "logging.NullHandler"},
+    },
+    "loggers": {
+        "m1.http": {"handlers": ["stdout"], "level": os.getenv("LOG_LEVEL", "INFO"), "propagate": False},
+        "django.request": {"handlers": ["discard"], "propagate": False},
+        "django.server": {"handlers": ["discard"], "propagate": False},
+    },
+}
+if MAX_AVAILABILITY_DAYS < 1:
+    raise RuntimeError("MAX_AVAILABILITY_DAYS doit être positif.")

@@ -1,0 +1,12 @@
+[run]
+branch = True
+source = appointments,core,config
+relative_files = True
+
+[report]
+precision = 2
+show_missing = True
+
+[html]
+directory = reports/coverage
+title = M1 - Couverture Django

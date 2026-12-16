@@ -11,7 +11,8 @@ class HealthView(APIView):
     def get(self, request):
         request_id = getattr(request, "request_id", "")
         try:
-            connection.ensure_connection()
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT 1 FROM appointments_scheduleevent LIMIT 1")
         except Exception:
             return Response(
                 {

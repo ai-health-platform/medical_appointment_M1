@@ -7,6 +7,7 @@ from datetime import date, datetime, time, timedelta
 from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.utils import timezone
+from django.db.models import Q
 
 from .models import Appointment, Doctor, DoctorDay, Specialty
 from .nlp import (
@@ -42,16 +43,20 @@ def _as_time(value):
     return parse_time(str(value)) if value else None
 
 
-def _aware_start(doctor_day: DoctorDay, order_number: int) -> datetime:
+def _aware_start(doctor_day: DoctorDay, order_number: int, frozen_delay=None) -> datetime:
     naive = datetime.combine(doctor_day.day_date, doctor_day.start_time)
-    naive += timedelta(minutes=(order_number - 1) * doctor_day.slot_duration_minutes)
+    delay = doctor_day.delay_minutes if frozen_delay is None else frozen_delay
+    naive += timedelta(minutes=(order_number - 1) * doctor_day.slot_duration_minutes + delay)
     return timezone.make_aware(naive, timezone.get_current_timezone())
 
 
-def _slot_dict(doctor_day: DoctorDay, order_number: int) -> dict:
-    start = _aware_start(doctor_day, order_number)
+def _slot_dict(doctor_day: DoctorDay, order_number: int, frozen_delay=None) -> dict:
+    start = _aware_start(doctor_day, order_number, frozen_delay)
     end = start + timedelta(minutes=doctor_day.slot_duration_minutes)
     return {
+        "doctor_day_id": doctor_day.pk,
+        "date": doctor_day.day_date.isoformat(),
+        "day_start_time": doctor_day.start_time.isoformat(timespec="minutes"),
         "start": start.isoformat(),
         "end": end.isoformat(),
         "doctor": doctor_day.doctor.name,
@@ -61,12 +66,13 @@ def _slot_dict(doctor_day: DoctorDay, order_number: int) -> dict:
 
 
 def _appointment_dict(appointment: Appointment) -> dict:
-    slot = _slot_dict(appointment.doctor_day, appointment.order_number)
+    slot = _slot_dict(appointment.doctor_day, appointment.order_number, appointment.frozen_delay)
     return {
         "id": f"apt-{appointment.pk:04d}",
         **slot,
         "patient_name": appointment.patient_name,
         "status": appointment.status,
+        "in_progress": appointment.started_at is not None and appointment.finished_at is None,
     }
 
 
@@ -94,7 +100,7 @@ def resolve_params(message: str, parameters: dict | None = None) -> dict:
     specialty = _canonical_specialty(requested_specialty, specialties)
     if not specialty and not requested_specialty:
         specialty = parse_specialty(message, specialties)
-    if not specialty and not requested_specialty:
+    if not specialty and not requested_specialty and not parameters.get("doctor"):
         default_name = getattr(settings, "DEFAULT_SPECIALTY", "Généraliste")
         specialty = _canonical_specialty(default_name, specialties)
 
@@ -105,6 +111,8 @@ def resolve_params(message: str, parameters: dict | None = None) -> dict:
     else:
         doctor = parse_doctor(message, doctors)
 
+    if doctor and not requested_specialty:
+        specialty = Doctor.objects.get(name=doctor).specialty.name
     preferred_date = _as_date(parameters.get("preferred_date"))
     if not preferred_date:
         preferred_date = parse_date(message, today=timezone.localdate())
@@ -157,7 +165,7 @@ def _available_candidates(
     limit: int | None = None,
     future_only: bool = True,
 ) -> list[dict]:
-    days = DoctorDay.objects.filter(day_date__range=(date_from, date_to)).select_related(
+    days = DoctorDay.objects.filter(day_date__range=(date_from, date_to), closed=False).select_related(
         "doctor", "doctor__specialty"
     )
     if specialty:
@@ -168,21 +176,27 @@ def _available_candidates(
     if not days:
         return []
 
+    ordinal = not requested_time and not period
     active = Appointment.objects.filter(
         doctor_day_id__in=[day.id for day in days], status__in=ACTIVE_STATUSES
-    ).values_list("doctor_day_id", "order_number")
+    ).values_list("doctor_day_id", "order_number", "started_at", "status", "priority")
     occupied: dict[int, set[int]] = {}
-    for day_id, order_number in active:
+    lower_bound = {}
+    for day_id, order_number, started, status, priority in active:
+        if started or priority or status == Appointment.Status.COMPLETED:
+            lower_bound[day_id] = max(lower_bound.get(day_id, 0), order_number)
         occupied.setdefault(day_id, set()).add(order_number)
 
     now = timezone.localtime() + timedelta(minutes=getattr(settings, "MIN_LEAD_MINUTES", 0))
     candidates = []
     for doctor_day in days:
-        for order_number in range(1, doctor_day.capacity + 1):
+        if future_only and doctor_day.day_date < timezone.localdate():
+            continue
+        for order_number in range(lower_bound.get(doctor_day.pk, 0) + 1, doctor_day.capacity + 1):
             if order_number in occupied.get(doctor_day.id, set()):
                 continue
             slot_start = _aware_start(doctor_day, order_number)
-            if future_only and slot_start <= now:
+            if future_only and not ordinal and slot_start <= now:
                 continue
             if requested_time and slot_start.time().replace(tzinfo=None) != requested_time:
                 continue
@@ -193,14 +207,19 @@ def _available_candidates(
             if period == "evening" and slot_start.hour < 18:
                 continue
             candidates.append({"doctor_day": doctor_day, "order_number": order_number, "start": slot_start})
-    candidates.sort(key=lambda item: (item["start"], item["doctor_day"].doctor.name))
+    if ordinal:
+        candidates.sort(key=lambda item: (
+            item["doctor_day"].day_date, item["order_number"], item["doctor_day"].doctor.name
+        ))
+    else:
+        candidates.sort(key=lambda item: (item["start"], item["doctor_day"].doctor.name))
     return candidates[:limit] if limit is not None else candidates
 
 
 def _suggestions(params, *, limit=3):
     today = timezone.localdate()
     start_date = max(params.get("preferred_date") or today, today)
-    end_date = start_date + timedelta(days=30)
+    end_date = start_date + timedelta(days=min(settings.MAX_AVAILABILITY_DAYS - 1, (date.max - start_date).days))
     candidates = _available_candidates(
         date_from=start_date,
         date_to=end_date,
@@ -236,6 +255,16 @@ def _reserve(request_id: str, candidate: dict, params: dict):
                 .select_related("doctor__specialty")
                 .get(pk=doctor_day_id)
             )
+            if doctor_day.closed or doctor_day.day_date < timezone.localdate() or order_number > doctor_day.capacity:
+                return None
+            if Appointment.objects.filter(doctor_day=doctor_day, order_number__gte=order_number).filter(
+                Q(started_at__isnull=False) | Q(priority=True) | Q(status="completed")
+            ).exclude(status="cancelled").exists():
+                return None
+            if (params["preferred_time"] or params["preferred_period"]) and (
+                candidate["start"] != _aware_start(doctor_day, order_number)
+            ):
+                return None
             existing = Appointment.objects.filter(request_id=request_id).first()
             if existing:
                 existing = Appointment.objects.select_related("doctor_day__doctor__specialty").get(pk=existing.pk)
@@ -243,46 +272,35 @@ def _reserve(request_id: str, candidate: dict, params: dict):
                     return {"outcome": "confirmed", "appointment": _appointment_dict(existing)}
                 return None
 
-            appointment = Appointment.objects.filter(
-                doctor_day=doctor_day,
-                order_number=order_number,
-            ).first()
-            if appointment and appointment.status != Appointment.Status.CANCELLED:
+            if Appointment.objects.filter(
+                doctor_day=doctor_day, order_number=order_number, status__in=ACTIVE_STATUSES
+            ).exists():
                 return None
-            values = {
-                "patient_name": params["patient_name"],
-                "contact": params["contact"],
-                "reason": params["reason"],
-                "booked_via": "api",
-                "status": Appointment.Status.CONFIRMED,
-                "request_id": request_id,
-                "source_key": None,
-            }
-            if appointment:
-                for field, value in values.items():
-                    setattr(appointment, field, value)
-                appointment.save(update_fields=tuple(values))
-            else:
-                appointment = Appointment.objects.create(
-                    doctor_day=doctor_day,
-                    order_number=order_number,
-                    **values,
-                )
+            appointment = Appointment.objects.create(
+                doctor_day=doctor_day, order_number=order_number,
+                patient_name=params["patient_name"], contact=params["contact"],
+                reason=params["reason"], booked_via="api", request_id=request_id,
+            )
             appointment.doctor_day = doctor_day
             return {"outcome": "confirmed", "appointment": _appointment_dict(appointment)}
     except IntegrityError:
         # Les contraintes UNIQUE restent l'arbitre final si deux jours reçoivent
         # simultanément le même request_id.
-        return _existing_request(request_id)
+        replay = _existing_request(request_id)
+        if replay:
+            return replay
+        raise
 
 
-def process_request(request_id: str, message: str, parameters: dict | None = None) -> dict:
+def process_request(request_id: str, message: str, parameters: dict | None = None, *, ordinal=False) -> dict:
     """Résout une demande, réserve un numéro de passage et renvoie le résultat métier."""
     replay = _existing_request(request_id)
     if replay:
         return replay
 
     params = resolve_params(message, parameters)
+    if ordinal:
+        params["preferred_time"] = params["preferred_period"] = None
     missing = _missing_fields(params)
     if missing:
         return {"outcome": "needs_information", "missing_fields": missing}

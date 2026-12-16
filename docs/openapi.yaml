@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Medical Appointment Service (M1)
-  version: 1.0.0
+  version: 2.0.0
   description: >-
     Service interne de prise de rendez-vous. Chaque rendez-vous conserve un ordre
     de passage ; ses heures de début et de fin sont calculées depuis la journée du médecin.
@@ -43,6 +43,8 @@ paths:
                 $ref: '#/components/schemas/AppointmentResponse'
         '400':
           $ref: '#/components/responses/InvalidRequest'
+        '503': { $ref: '#/components/responses/Unavailable' }
+        '504': { $ref: '#/components/responses/Timeout' }
         '401':
           $ref: '#/components/responses/Unauthorized'
   /v1/appointments/availability:
@@ -78,10 +80,322 @@ paths:
                 $ref: '#/components/schemas/AvailabilityResponse'
         '400':
           $ref: '#/components/responses/InvalidRequest'
+        '503': { $ref: '#/components/responses/Unavailable' }
+        '504': { $ref: '#/components/responses/Timeout' }
         '401':
           $ref: '#/components/responses/Unauthorized'
+  /v2/appointments/requests:
+    post:
+      summary: Attribuer le premier rang libre sans préférence horaire
+      security:
+        - InternalToken: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrdinalRequest'
+      responses:
+        '200':
+          description: Résultat métier (confirmé, informations manquantes ou créneau indisponible)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppointmentResponse'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '503': { $ref: '#/components/responses/Unavailable' }
+        '504': { $ref: '#/components/responses/Timeout' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /v2/appointments/availability:
+    get:
+      summary: Lister les ordres libres et leurs heures estimées
+      security:
+        - InternalToken: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - name: date_from
+          in: query
+          required: true
+          schema: { type: string, format: date }
+        - name: date_to
+          in: query
+          required: true
+          schema: { type: string, format: date }
+        - name: specialty
+          in: query
+          schema: { type: string }
+        - name: doctor
+          in: query
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: Ordres libres triés par heure estimée puis médecin
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AvailabilityResponse'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '503': { $ref: '#/components/responses/Unavailable' }
+        '504': { $ref: '#/components/responses/Timeout' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /v1/appointments/{id}:
+    get:
+      summary: Consulter le rang actuel du rendez-vous
+      security:
+        - InternalToken: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - { name: id, in: path, required: true, schema: { type: string, example: apt-0001 } }
+      responses:
+        '200':
+          description: Opération réussie
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string }
+                  request_id: { type: string }
+                  data:
+                    type: object
+                    properties:
+                      appointment: { $ref: '#/components/schemas/QueueItem' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        '504': { $ref: '#/components/responses/Timeout' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Ressource introuvable }
+  /v2/appointments/{id}:
+    get:
+      summary: Consulter le rang actuel du rendez-vous
+      security:
+        - InternalToken: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - { name: id, in: path, required: true, schema: { type: string, example: apt-0001 } }
+      responses:
+        '200':
+          description: Opération réussie
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string }
+                  request_id: { type: string }
+                  data:
+                    type: object
+                    properties:
+                      appointment: { $ref: '#/components/schemas/QueueItem' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        '504': { $ref: '#/components/responses/Timeout' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Ressource introuvable }
+  /v1/doctor-days:
+    get:
+      summary: Rechercher les journées, y compris complètes
+      security:
+        - InternalToken: []
+          StaffToken: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - { name: date, in: query, required: true, schema: { type: string, format: date } }
+        - { name: doctor, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: Opération réussie
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string }
+                  request_id: { type: string }
+                  data:
+                    type: object
+                    properties:
+                      days: { type: array, items: { type: object } }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        '504': { $ref: '#/components/responses/Timeout' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Ressource introuvable }
+        '403': { description: Accès réservé au personnel }
+  /v1/doctor-days/{day}/queue:
+    get:
+      summary: Consulter la file sans identité patient
+      security:
+        - InternalToken: []
+          StaffToken: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - { name: day, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        '200':
+          description: Opération réussie
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string }
+                  request_id: { type: string }
+                  data:
+                    type: object
+                    properties:
+                      doctor_day_id: { type: integer }
+                      date: { type: string }
+                      day_start_time: { type: string }
+                      delay_minutes: { type: integer }
+                      closed: { type: boolean }
+                      capacity: { type: integer }
+                      queue: { type: array, items: { $ref: '#/components/schemas/QueueItem' } }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        '504': { $ref: '#/components/responses/Timeout' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Ressource introuvable }
+        '403': { description: Accès réservé au personnel }
+  /v1/doctor-days/{day}/delay:
+    post:
+      summary: Ajouter un retard en minutes
+      security:
+        - InternalToken: []
+          StaffToken: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - { name: day, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [request_id, minutes]
+              properties:
+                request_id: { type: string, maxLength: 100 }
+                minutes: { type: integer, minimum: 1, maximum: 720 }
+      responses:
+        '200':
+          description: Opération réussie
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string }
+                  request_id: { type: string }
+                  data:
+                    type: object
+                    properties:
+                      day_start_time: { type: string }
+                      delay_minutes: { type: integer }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        '504': { $ref: '#/components/responses/Timeout' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Ressource introuvable }
+        '403': { description: Accès réservé au personnel }
+        '409': { description: Action incompatible avec la file ou identifiant réutilisé }
+  /v1/doctor-days/{day}/emergency:
+    post:
+      summary: Insérer une priorité validée par le personnel
+      security:
+        - InternalToken: []
+          StaffToken: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - { name: day, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [request_id, patient_name]
+              properties:
+                request_id: { type: string, maxLength: 100 }
+                patient_name: { type: string, maxLength: 150 }
+      responses:
+        '200':
+          description: Opération réussie
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string }
+                  request_id: { type: string }
+                  data:
+                    type: object
+                    properties:
+                      appointment_id: { type: string }
+                      order_number: { type: integer }
+                      shifted: { type: integer }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        '504': { $ref: '#/components/responses/Timeout' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Ressource introuvable }
+        '403': { description: Accès réservé au personnel }
+        '409': { description: Action incompatible avec la file ou identifiant réutilisé }
+  /v1/doctor-days/{day}/next:
+    post:
+      summary: Terminer le passage en cours et appeler le suivant
+      security:
+        - InternalToken: []
+          StaffToken: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - { name: day, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [request_id]
+              properties:
+                request_id: { type: string, maxLength: 100 }
+      responses:
+        '200':
+          description: Opération réussie
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string }
+                  request_id: { type: string }
+                  data:
+                    type: object
+                    properties:
+                      completed_id: { type: string, nullable: true }
+                      current_id: { type: string, nullable: true }
+                      closed: { type: boolean }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        '504': { $ref: '#/components/responses/Timeout' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Ressource introuvable }
+        '403': { description: Accès réservé au personnel }
+        '409': { description: Action incompatible avec la file ou identifiant réutilisé }
 components:
   securitySchemes:
+    StaffToken:
+      type: apiKey
+      in: header
+      name: X-Staff-Token
     InternalToken:
       type: apiKey
       in: header
@@ -93,6 +407,16 @@ components:
       required: false
       schema: { type: string, maxLength: 100 }
   responses:
+    Unavailable:
+      description: Base indisponible, réessayer avec le même identifiant.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    Timeout:
+      description: Délai SQL dépassé, réessayer avec le même identifiant.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
     InvalidRequest:
       description: Entrée invalide
       content:
@@ -119,7 +443,22 @@ components:
             doctor: { type: string }
             preferred_date: { type: string, format: date }
             preferred_time: { type: string, pattern: '^([01][0-9]|2[0-3]):(00|30)$', description: Optional preference matched against the estimated time of an order. }
-            preferred_period: { type: string, enum: [morning, afternoon, evening], description: Optional; without it, the first free order is assigned. }
+            preferred_period: { type: string, enum: [morning, afternoon, evening], description: Préférence facultative pour la version v1. }
+            contact: { type: string, maxLength: 254 }
+            patient_name: { type: string, maxLength: 150 }
+            reason: { type: string, maxLength: 500 }
+    OrdinalRequest:
+      type: object
+      required: [request_id, message]
+      properties:
+        request_id: { type: string, maxLength: 100 }
+        message: { type: string, minLength: 1, maxLength: 2000 }
+        parameters:
+          type: object
+          properties:
+            specialty: { type: string }
+            doctor: { type: string }
+            preferred_date: { type: string, format: date }
             contact: { type: string, maxLength: 254 }
             patient_name: { type: string, maxLength: 150 }
             reason: { type: string, maxLength: 500 }
@@ -127,6 +466,9 @@ components:
       type: object
       required: [start, end, doctor, specialty, order_number]
       properties:
+        date: { type: string, format: date }
+        doctor_day_id: { type: integer }
+        day_start_time: { type: string, example: "09:00" }
         start: { type: string, format: date-time }
         end: { type: string, format: date-time }
         doctor: { type: string }
@@ -138,9 +480,19 @@ components:
         - type: object
           required: [id, patient_name, status]
           properties:
+            in_progress: { type: boolean }
             id: { type: string, example: apt-0001 }
             patient_name: { type: string }
             status: { type: string, enum: [confirmed, cancelled, completed] }
+    QueueItem:
+      allOf:
+        - $ref: '#/components/schemas/Slot'
+        - type: object
+          properties:
+            id: { type: string }
+            status: { type: string }
+            priority: { type: boolean }
+            in_progress: { type: boolean }
     AppointmentResponse:
       type: object
       required: [status, request_id, data]

@@ -1,5 +1,6 @@
 """Erreur HTTP commune et format de réponse d'erreur de l'API."""
 
+from django.db import OperationalError, InterfaceError
 from rest_framework import status
 from rest_framework.exceptions import APIException
 from rest_framework.views import exception_handler
@@ -32,6 +33,13 @@ def _error_payload(request_id, code, message, details=None, retryable=False):
 def api_exception_handler(exc, context):
     request = context.get("request")
     request_id = getattr(request, "request_id", "")
+    if isinstance(exc, (OperationalError, InterfaceError)):
+        timed_out = getattr(exc.__cause__, "pgcode", None) == "57014"
+        return Response(_error_payload(
+            request_id, "SERVICE_TIMEOUT" if timed_out else "DATABASE_UNAVAILABLE",
+            "Délai dépassé." if timed_out else "Base de données indisponible.",
+            retryable=True,
+        ), status=504 if timed_out else 503)
     if isinstance(exc, ApiError):
         return Response(
             _error_payload(request_id, exc.code, exc.message, exc.details, exc.retryable),

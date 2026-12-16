@@ -1,5 +1,6 @@
 """Import the doctor schedule workbook into the ordinal appointment schema."""
 
+from django.core.management import call_command
 from django.core.management.base import BaseCommand, CommandError
 
 from appointments.importer import ImportScheduleError, import_schedule
@@ -12,6 +13,7 @@ class Command(BaseCommand):
         parser.add_argument("file", help="Chemin du fichier .xlsx")
 
     def handle(self, *args, **options):
+        call_command("check_timezone")
         try:
             summary = import_schedule(options["file"])
         except ImportScheduleError as exc:

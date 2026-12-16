@@ -1,0 +1,11 @@
+# Complément à docker-compose.yml pour un orchestrateur M4 sur le même moteur Docker.
+services:
+  m1:
+    ports: !reset []
+    networks: !override
+      - private
+      - m4_link
+networks:
+  m4_link:
+    external: true
+    name: ${M4_NETWORK:-medical-m1-m4}

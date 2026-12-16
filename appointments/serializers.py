@@ -1,5 +1,6 @@
 from datetime import time
 
+from django.conf import settings
 from rest_framework import serializers
 
 
@@ -49,6 +50,32 @@ class AvailabilityQuerySerializer(serializers.Serializer):
         end = attrs["date_to"]
         if end < start:
             raise serializers.ValidationError({"date_to": "Doit être égale ou postérieure à date_from."})
-        if (end - start).days > 30:
-            raise serializers.ValidationError({"date_to": "La période ne peut pas dépasser 31 jours."})
+        if (end - start).days >= settings.MAX_AVAILABILITY_DAYS:
+            raise serializers.ValidationError({"date_to": f"La période ne peut pas dépasser {settings.MAX_AVAILABILITY_DAYS} jours."})
         return attrs
+
+
+class OrdinalParametersSerializer(AppointmentParametersSerializer):
+    preferred_time = None
+    preferred_period = None
+
+
+class OrdinalRequestSerializer(AppointmentRequestSerializer):
+    parameters = OrdinalParametersSerializer(required=False, default=dict)
+
+
+class OperationSerializer(serializers.Serializer):
+    request_id = serializers.RegexField(r"^[A-Za-z0-9._:-]{1,100}$")
+
+
+class DelaySerializer(OperationSerializer):
+    minutes = serializers.IntegerField(min_value=1, max_value=720)
+
+
+class EmergencySerializer(OperationSerializer):
+    patient_name = serializers.CharField(max_length=150)
+
+
+class DayQuerySerializer(serializers.Serializer):
+    date = serializers.DateField()
+    doctor = serializers.CharField(max_length=150, required=False)
